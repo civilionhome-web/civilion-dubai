@@ -49,13 +49,29 @@ jobs:
 
       - id: pages
         uses: actions/configure-pages@v5
+        continue-on-error: true
 
-      - name: Skip if nothing changed since the last publish
+      # Until setup is finished (Pages turned on, Dubai secrets added) the hourly run
+      # stops quietly; a run started by hand or by a change here says what is missing.
+      - name: Check setup, and skip if nothing changed since the last publish
         id: check
         env:
           SITE: ${{ steps.pages.outputs.base_url }}
+          PAGES: ${{ steps.pages.outcome }}
           EVENT: ${{ github.event_name }}
+          URL: ${{ secrets.VITE_SUPABASE_URL }}
+          KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
+          missing=""
+          [ "$PAGES" = "success" ] || missing="GitHub Pages is not turned on (Settings → Pages → Source: GitHub Actions). "
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then missing="$missing The VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY secrets for the Dubai Supabase project are not set."; fi
+          case "$URL" in *uflbaasiqfpafltbgfqf*)
+            echo "::error::VITE_SUPABASE_URL points at the KERALA database. Use the Dubai project URL."; exit 1;;
+          esac
+          if [ -n "$missing" ]; then
+            if [ "$EVENT" = "schedule" ]; then echo "Setup not finished, skipping: $missing"; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+            echo "::error::Setup not finished: $missing"; exit 1
+          fi
           code=$(git -C app rev-parse HEAD)
           mine=$(git -C dubai rev-parse HEAD)
           live=$(curl -fsSL "$SITE/version.txt" 2>/dev/null || true)
@@ -66,20 +82,6 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
           echo "$code $mine" > version.txt
-
-      - name: Check the Dubai secrets are set
-        if: steps.check.outputs.skip != 'true'
-        env:
-          URL: ${{ secrets.VITE_SUPABASE_URL }}
-          KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-        run: |
-          if [ -z "$URL" ] || [ -z "$KEY" ]; then
-            echo "::error::Add the VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY secrets for the Dubai Supabase project (Settings → Secrets and variables → Actions)."
-            exit 1
-          fi
-          case "$URL" in *uflbaasiqfpafltbgfqf*)
-            echo "::error::VITE_SUPABASE_URL points at the KERALA database. Use the Dubai project URL."; exit 1;;
-          esac
 
       - uses: actions/setup-node@v4
         if: steps.check.outputs.skip != 'true'

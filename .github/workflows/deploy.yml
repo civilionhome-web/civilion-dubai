@@ -1,0 +1,146 @@
+# CiviLion Home (Dubai): builds the shared Civilion Home code (public repo
+# civilionhome-web/civilion-home) as the CiviLion Technical Services app and
+# publishes it on this repo's GitHub Pages. No deploy key needed.
+#
+# It runs every hour and rebuilds only when the shared code has changed, so Kerala
+# updates reach Dubai within the hour. Run it by hand from the Actions tab any time.
+#
+# One-time setup in THIS repo (the owner does this; never paste keys into chats):
+#   Settings → Pages → Source: "GitHub Actions"
+#   Settings → Secrets and variables → Actions → New repository secret:
+#     VITE_SUPABASE_URL       the Dubai Supabase project URL
+#     VITE_SUPABASE_ANON_KEY  the Dubai project's anon public key
+#     VITE_VAPID_PUBLIC_KEY   (optional, later) the Dubai push key
+name: Build and publish the Dubai app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: Get this repo (Dubai logo and app name)
+        uses: actions/checkout@v4
+        with:
+          path: dubai
+
+      - name: Get the shared Civilion Home code
+        uses: actions/checkout@v4
+        with:
+          repository: civilionhome-web/civilion-home
+          ref: main
+          path: app
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Skip if nothing changed since the last publish
+        id: check
+        env:
+          SITE: ${{ steps.pages.outputs.base_url }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          code=$(git -C app rev-parse HEAD)
+          mine=$(git -C dubai rev-parse HEAD)
+          live=$(curl -fsSL "$SITE/version.txt" 2>/dev/null || true)
+          echo "code=$code mine=$mine live=$live"
+          if [ "$EVENT" = "schedule" ] && [ "$live" = "$code $mine" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "$code $mine" > version.txt
+
+      - name: Check the Dubai secrets are set
+        if: steps.check.outputs.skip != 'true'
+        env:
+          URL: ${{ secrets.VITE_SUPABASE_URL }}
+          KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then
+            echo "::error::Add the VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY secrets for the Dubai Supabase project (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+          case "$URL" in *uflbaasiqfpafltbgfqf*)
+            echo "::error::VITE_SUPABASE_URL points at the KERALA database. Use the Dubai project URL."; exit 1;;
+          esac
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.skip != 'true'
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Make the Dubai logo, icons and manifest
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          pip install --quiet pillow
+          python3 - <<'EOF'
+          from PIL import Image
+          import os, shutil
+          out = 'app/companies/dubai/public'
+          os.makedirs(out + '/icons', exist_ok=True)
+          logo = Image.open('dubai/assets/logo.png').convert('RGB')
+          def square(size, pad):
+              s = logo.width
+              c = Image.new('RGB', (round(s * (1 + 2 * pad)),) * 2, (255, 255, 255))
+              c.paste(logo, ((c.width - s) // 2, (c.height - s) // 2))
+              return c.resize((size, size), Image.LANCZOS)
+          logo.save(out + '/logo.png')
+          square(256, 0.08).save(out + '/logo-mark.png')
+          square(192, 0.08).save(out + '/icons/icon-192.png')
+          square(512, 0.08).save(out + '/icons/icon-512.png')
+          square(512, 0.2).save(out + '/icons/icon-512-maskable.png')
+          square(180, 0.08).save(out + '/icons/apple-touch-icon.png')
+          shutil.copy('dubai/assets/manifest.webmanifest', out + '/manifest.webmanifest')
+          EOF
+
+      - name: Build the Dubai app
+        if: steps.check.outputs.skip != 'true'
+        working-directory: app
+        env:
+          VITE_COMPANY: dubai
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY }}
+          VITE_CLIENT_LOGIN: ${{ vars.VITE_CLIENT_LOGIN || 'email' }}
+          VITE_BASE: ${{ steps.pages.outputs.base_path }}/
+        run: |
+          npm ci
+          npm run build
+          cp dist/index.html dist/404.html
+          cp ../version.txt dist/version.txt
+          grep -q "CiviLion Home" dist/index.html || { echo "::error::Not a Dubai build"; exit 1; }
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.check.outputs.skip != 'true'
+        with:
+          path: app/dist
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
